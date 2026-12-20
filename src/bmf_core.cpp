@@ -1001,6 +1001,9 @@ static BmfParseResult parse_class_data(ParseCtx *ctx, const BmfCursor &data,
     }
 
     uint32_t prop_count = 0u;
+    if (vcount > 0u && !props)
+        return fail_result(BmfStatus::OutOfMemory, vblock.abs_offset, "arena exhausted");
+
     for (uint32_t i = 0u; i < vcount; ++i) {
         uint32_t ilen = 0u;
         if (!vblock.peek_u32_at(vblock.pos, &ilen) || ilen < 20u || ilen > vblock.remaining())
@@ -1018,9 +1021,11 @@ static BmfParseResult parse_class_data(ParseCtx *ctx, const BmfCursor &data,
             BmfParseResult res = parse_class_property(ctx, item, cls, &tmp, &is_meta);
             if (res.status != BmfStatus::Ok)
                 return res;
-            if (!is_meta)
+            if (!is_meta && props && prop_count < max_props)
                 props[prop_count++] = tmp;
         } else {
+            if (!props || prop_count >= max_props)
+                return fail_result(BmfStatus::OutOfMemory, item.abs_offset, "arena exhausted");
             BmfParseResult res = parse_property(ctx, item, &props[prop_count]);
             if (res.status != BmfStatus::Ok)
                 return res;
@@ -1045,7 +1050,7 @@ static BmfParseResult parse_class_data(ParseCtx *ctx, const BmfCursor &data,
         BmfParseResult res = parse_class_property(ctx, item, cls, &tmp, &is_meta);
         if (res.status != BmfStatus::Ok)
             return res;
-        if (!is_meta)
+        if (!is_meta && props && prop_count < max_props)
             props[prop_count++] = tmp;
     }
 
@@ -1221,7 +1226,7 @@ static BmfParseResult parse_method_parameters(ParseCtx *ctx, const BmfCursor &se
         if (!qual_cap)
             return fail_result(BmfStatus::OutOfMemory, sec.abs_offset, "arena exhausted");
 
-        for (uint32_t i = 0u; i < pblock_count; ++i) {
+        for (uint32_t i = 0u; i < pblock_count && can_merge; ++i) {
             for (uint32_t j = 0u; j < blocks[i].property_count; ++j) {
                 const BmfProperty &p = blocks[i].properties[j];
                 if (bmf_ieq(p.name.ptr, "ReturnValue"))
@@ -1233,6 +1238,10 @@ static BmfParseResult parse_method_parameters(ParseCtx *ctx, const BmfCursor &se
                         id = p.qualifiers[k].value.i32;
                         break;
                     }
+                }
+                if (id < 0 || static_cast<uint32_t>(id) >= total_vars) {
+                    can_merge = false;
+                    break;
                 }
                 qual_cap[id] += p.qualifier_count;
             }
@@ -1253,6 +1262,10 @@ static BmfParseResult parse_method_parameters(ParseCtx *ctx, const BmfCursor &se
                         id = p.qualifiers[k].value.i32;
                         break;
                     }
+                }
+                if (!params || id < 0 || static_cast<uint32_t>(id) >= max_id_plus_one) {
+                    can_merge = false;
+                    break;
                 }
                 const BmfParamDirection dir = extract_direction(p);
                 if (!filled[id]) {
@@ -1280,12 +1293,14 @@ static BmfParseResult parse_method_parameters(ParseCtx *ctx, const BmfCursor &se
                 for (uint32_t k = 0u; k < p.qualifier_count; ++k) {
                     bool dup = false;
                     for (uint32_t l = 0u; l < params[id].prop.qualifier_count; ++l) {
-                        if (qualifiers_equal(params[id].prop.qualifiers[l], p.qualifiers[k])) {
+                        if (params[id].prop.qualifiers &&
+                            qualifiers_equal(params[id].prop.qualifiers[l], p.qualifiers[k])) {
                             dup = true;
                             break;
                         }
                     }
-                    if (!dup) {
+                    if (!dup && params[id].prop.qualifiers &&
+                        params[id].prop.qualifier_count < qual_cap[id]) {
                         params[id].prop.qualifiers[params[id].prop.qualifier_count++] =
                             p.qualifiers[k];
                     }

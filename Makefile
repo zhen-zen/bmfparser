@@ -43,13 +43,13 @@ $(BUILD_DIR)/bmf_codec.o: src/bmf_codec.cpp include/bmfparser/bmf_codec.hpp | $(
 $(BUILD_DIR)/bmf_core.o: src/bmf_core.cpp include/bmfparser/bmf_core.hpp include/bmfparser/bmf_codec.hpp | $(BUILD_DIR)
 	$(CXX) $(CORE_CXXFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/bmf_emit_ast.o: src/bmf_emit_ast.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/bmf_emit_ast.o: src/bmf_emit_ast.cpp src/json_writer.hpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/bmf_emit_mof.o: src/bmf_emit_mof.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/bmf_emit_json.o: src/bmf_emit_json.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/bmf_emit_json.o: src/bmf_emit_json.cpp src/json_writer.hpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/cli_main.o: src/cli_main.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp include/bmfparser/bmf_codec.hpp | $(BUILD_DIR)
@@ -68,13 +68,13 @@ $(BUILD_DIR)/bmf_codec_san.o: src/bmf_codec.cpp include/bmfparser/bmf_codec.hpp 
 $(BUILD_DIR)/bmf_core_san.o: src/bmf_core.cpp include/bmfparser/bmf_core.hpp include/bmfparser/bmf_codec.hpp | $(BUILD_DIR)
 	$(CXX) -std=c++14 -fno-exceptions -fno-rtti -Wall -Wextra -Werror $(SAN_FLAGS) -Iinclude $(SYSROOT_FLAG) -c $< -o $@
 
-$(BUILD_DIR)/bmf_emit_ast_san.o: src/bmf_emit_ast.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/bmf_emit_ast_san.o: src/bmf_emit_ast.cpp src/json_writer.hpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
 	$(CXX) -std=c++14 -Wall -Wextra -Werror $(SAN_FLAGS) -Iinclude $(SYSROOT_FLAG) -c $< -o $@
 
 $(BUILD_DIR)/bmf_emit_mof_san.o: src/bmf_emit_mof.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
 	$(CXX) -std=c++14 -Wall -Wextra -Werror $(SAN_FLAGS) -Iinclude $(SYSROOT_FLAG) -c $< -o $@
 
-$(BUILD_DIR)/bmf_emit_json_san.o: src/bmf_emit_json.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/bmf_emit_json_san.o: src/bmf_emit_json.cpp src/json_writer.hpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
 	$(CXX) -std=c++14 -Wall -Wextra -Werror $(SAN_FLAGS) -Iinclude $(SYSROOT_FLAG) -c $< -o $@
 
 $(CLI_SAN_BIN): $(CORE_SAN_OBJS) $(EMIT_SAN_OBJS) src/cli_main.cpp | $(BUILD_DIR)

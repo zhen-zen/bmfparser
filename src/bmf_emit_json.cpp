@@ -6,138 +6,15 @@
 //  Compact IORegistry-aligned JSON emitter (1B layout) over BmfDocument.
 
 #include "bmfparser/bmf_emit.hpp"
+#include "json_writer.hpp"
 
-#include <cstdio>
 #include <map>
 #include <string>
 
 namespace {
 
-class CompactJson {
-public:
-    explicit CompactJson(int indent_step) : step_(indent_step > 0 ? indent_step : 2) {}
-
-    std::string str() const { return out_; }
-    void raw(const char *s) { out_ += s; }
-    void raw(char c) { out_ += c; }
-    void pad(int depth) { out_.append(static_cast<size_t>(depth * step_), ' '); }
-
-    void quoted(const char *s, size_t len) {
-        out_ += '"';
-        for (size_t i = 0; i < len; ++i) {
-            const unsigned char c = static_cast<unsigned char>(s[i]);
-            switch (c) {
-                case '"':  out_ += "\\\""; break;
-                case '\\': out_ += "\\\\"; break;
-                case '\b': out_ += "\\b";  break;
-                case '\f': out_ += "\\f";  break;
-                case '\n': out_ += "\\n";  break;
-                case '\r': out_ += "\\r";  break;
-                case '\t': out_ += "\\t";  break;
-                default:
-                    if (c < 0x20u) {
-                        char buf[8];
-                        snprintf(buf, sizeof(buf), "\\u%04x", c);
-                        out_ += buf;
-                    } else {
-                        out_ += static_cast<char>(c);
-                    }
-                    break;
-            }
-        }
-        out_ += '"';
-    }
-
-    void quoted(const BmfString &s) {
-        if (!s.ptr) out_ += "null";
-        else quoted(s.ptr, s.len);
-    }
-
-    void quoted(const std::string &s) { quoted(s.data(), s.size()); }
-
-    void key(const char *k, int depth) {
-        pad(depth);
-        quoted(k, strlen(k));
-        out_ += ": ";
-    }
-
-    void key(const BmfString &k, int depth) {
-        pad(depth);
-        quoted(k);
-        out_ += ": ";
-    }
-
-    void key(const std::string &k, int depth) {
-        pad(depth);
-        quoted(k);
-        out_ += ": ";
-    }
-
-    void value(const BmfValue &v) {
-        switch (v.kind) {
-            case BmfValueKind::Empty:
-                out_ += "null";
-                break;
-            case BmfValueKind::Boolean:
-                out_ += v.b ? "true" : "false";
-                break;
-            case BmfValueKind::Sint32:
-                out_ += std::to_string(v.i32);
-                break;
-            case BmfValueKind::String:
-                quoted(v.str);
-                break;
-            case BmfValueKind::BooleanArray:
-                out_ += '[';
-                for (uint32_t i = 0; i < v.count; ++i) {
-                    if (i > 0) out_ += ", ";
-                    out_ += v.b_arr[i] ? "true" : "false";
-                }
-                out_ += ']';
-                break;
-            case BmfValueKind::Sint32Array:
-                out_ += '[';
-                for (uint32_t i = 0; i < v.count; ++i) {
-                    if (i > 0) out_ += ", ";
-                    out_ += std::to_string(v.i32_arr[i]);
-                }
-                out_ += ']';
-                break;
-            case BmfValueKind::StringArray:
-                out_ += '[';
-                for (uint32_t i = 0; i < v.count; ++i) {
-                    if (i > 0) out_ += ", ";
-                    quoted(v.str_arr[i]);
-                }
-                out_ += ']';
-                break;
-            case BmfValueKind::RawBytes: {
-                static const char kHex[] = "0123456789abcdef";
-                out_ += '"';
-                for (uint32_t i = 0; i < v.raw.len; ++i) {
-                    out_ += kHex[(v.raw.ptr[i] >> 4) & 0x0Fu];
-                    out_ += kHex[v.raw.ptr[i] & 0x0Fu];
-                }
-                out_ += '"';
-                break;
-            }
-        }
-    }
-
-private:
-    std::string out_;
-    int         step_;
-};
-
-// Tiny helper to emit comma-separated JSON object members cleanly.
-struct ObjSep {
-    CompactJson &w;
-    bool first = true;
-    void next() {
-        if (!first) w.raw(",\n");
-        first = false;
-    }
-};
+using bmf_internal::JsonWriter;
+using bmf_internal::ObjSep;
 
 static std::string format_compact_type(const BmfProperty &p) {
     std::string t;
@@ -177,7 +54,7 @@ static std::string array_elem_key(const BmfValue &v, uint32_t i) {
     return s.ptr ? std::string(s.ptr, s.len) : std::string();
 }
 
-static void emit_flat_qualifiers(CompactJson &w,
+static void emit_flat_qualifiers(JsonWriter &w,
                                  ObjSep &sep,
                                  const BmfQualifier *quals,
                                  uint32_t count,
@@ -250,7 +127,7 @@ static bool has_visible_qualifiers(const BmfQualifier *quals, uint32_t count) {
     return false;
 }
 
-static void emit_property_body(CompactJson &w, const BmfProperty &p, int depth,
+static void emit_property_body(JsonWriter &w, const BmfProperty &p, int depth,
                                const char *name_field,
                                const char *dir_field,
                                bool emit_id, int32_t id,
@@ -259,17 +136,17 @@ static void emit_property_body(CompactJson &w, const BmfProperty &p, int depth,
     if (name_field) {
         sep.next();
         w.key("name", depth);
-        w.quoted(name_field);
+        w.quoted(name_field, std::strlen(name_field));
     }
     if (emit_id) {
         sep.next();
         w.key("id", depth);
-        w.raw(std::to_string(id).c_str());
+        w.i32(id);
     }
     if (dir_field) {
         sep.next();
         w.key("direction", depth);
-        w.quoted(dir_field);
+        w.quoted(dir_field, std::strlen(dir_field));
     }
     sep.next();
     w.key("type", depth);
@@ -286,7 +163,7 @@ static void emit_property_body(CompactJson &w, const BmfProperty &p, int depth,
     w.raw('\n');
 }
 
-static void emit_instance(CompactJson &w, const BmfClass &c, int depth) {
+static void emit_instance(JsonWriter &w, const BmfClass &c, int depth) {
     w.pad(depth);
     w.raw("{\n");
     ObjSep sep { w };
@@ -308,7 +185,7 @@ static void emit_instance(CompactJson &w, const BmfClass &c, int depth) {
     if (c.has_class_flags) {
         sep.next();
         w.key("__CLASSFLAGS", depth + 1);
-        w.raw(std::to_string(c.class_flags).c_str());
+        w.i32(c.class_flags);
     }
     if (has_visible_qualifiers(c.qualifiers, c.qualifier_count)) {
         sep.next();
@@ -335,7 +212,7 @@ static void emit_instance(CompactJson &w, const BmfClass &c, int depth) {
     w.raw('}');
 }
 
-static void emit_class(CompactJson &w, const BmfClass &c, int depth) {
+static void emit_class(JsonWriter &w, const BmfClass &c, int depth) {
     w.pad(depth);
     w.raw("{\n");
     ObjSep sep { w };
@@ -357,7 +234,7 @@ static void emit_class(CompactJson &w, const BmfClass &c, int depth) {
     if (c.has_class_flags) {
         sep.next();
         w.key("__CLASSFLAGS", depth + 1);
-        w.raw(std::to_string(c.class_flags).c_str());
+        w.i32(c.class_flags);
     }
     if (!c.guid.empty()) {
         sep.next();
@@ -453,7 +330,7 @@ static void emit_class(CompactJson &w, const BmfClass &c, int depth) {
 }  // namespace
 
 std::string bmf_emit_json(const BmfDocument &doc, int indent_step) {
-    CompactJson w(indent_step);
+    JsonWriter w(indent_step);
     w.raw("{\n");
     ObjSep sep { w };
 
@@ -501,7 +378,7 @@ std::string bmf_emit_json(const BmfDocument &doc, int indent_step) {
     if (doc.unmatched_flavors > 0) {
         sep.next();
         w.key("unmatched_flavors", 1);
-        w.raw(std::to_string(doc.unmatched_flavors).c_str());
+        w.u32(doc.unmatched_flavors);
     }
 
     w.raw('\n');

@@ -3,99 +3,14 @@
 //  bmf_emit_ast.cpp
 //  bmfparser
 //
-//  Lossless 1:1 JSON emitter for BmfDocument + stdlib allocator helper.
+//  Lossless 1:1 JSON emitter for BmfDocument.
 
 #include "bmfparser/bmf_emit.hpp"
-
-#include <cstdio>
-#include <cstdlib>
-
-static void *stdlib_alloc(size_t bytes, void * /*ctx*/) {
-    return malloc(bytes);
-}
-
-static void stdlib_free(void *ptr, size_t /*bytes*/, void * /*ctx*/) {
-    free(ptr);
-}
-
-BmfAllocator bmf_stdlib_allocator() {
-    return BmfAllocator { stdlib_alloc, stdlib_free, nullptr };
-}
+#include "json_writer.hpp"
 
 namespace {
 
-class JsonWriter {
-public:
-    explicit JsonWriter(int indent_step) : step_(indent_step > 0 ? indent_step : 2) {}
-
-    std::string str() const { return out_; }
-
-    void raw(const char *s) { out_ += s; }
-    void raw(char c) { out_ += c; }
-
-    void pad(int depth) {
-        out_.append(static_cast<size_t>(depth * step_), ' ');
-    }
-
-    void string(const char *s, size_t len) {
-        out_ += '"';
-        for (size_t i = 0; i < len; ++i) {
-            const unsigned char c = static_cast<unsigned char>(s[i]);
-            switch (c) {
-                case '"':  out_ += "\\\""; break;
-                case '\\': out_ += "\\\\"; break;
-                case '\b': out_ += "\\b";  break;
-                case '\f': out_ += "\\f";  break;
-                case '\n': out_ += "\\n";  break;
-                case '\r': out_ += "\\r";  break;
-                case '\t': out_ += "\\t";  break;
-                default:
-                    if (c < 0x20u) {
-                        char buf[8];
-                        snprintf(buf, sizeof(buf), "\\u%04x", c);
-                        out_ += buf;
-                    } else {
-                        out_ += static_cast<char>(c);
-                    }
-                    break;
-            }
-        }
-        out_ += '"';
-    }
-
-    void bmf_string(const BmfString &s) {
-        if (!s.ptr) {
-            out_ += "null";
-            return;
-        }
-        string(s.ptr, s.len);
-    }
-
-    void hex_bytes(const BmfBytes &b) {
-        static const char kHex[] = "0123456789abcdef";
-        out_ += '"';
-        for (uint32_t i = 0; i < b.len; ++i) {
-            out_ += kHex[(b.ptr[i] >> 4) & 0x0Fu];
-            out_ += kHex[b.ptr[i] & 0x0Fu];
-        }
-        out_ += '"';
-    }
-
-    void key(const char *k, int depth) {
-        pad(depth);
-        out_ += '"';
-        out_ += k;
-        out_ += "\": ";
-    }
-
-    void i32(int32_t v) { out_ += std::to_string(v); }
-    void u32(uint32_t v) { out_ += std::to_string(v); }
-    void boolean(bool v) { out_ += (v ? "true" : "false"); }
-
-private:
-    std::string out_;
-    int         step_;
-};
+using bmf_internal::JsonWriter;
 
 static const char *direction_str(BmfParamDirection d) {
     switch (d) {
@@ -105,50 +20,6 @@ static const char *direction_str(BmfParamDirection d) {
         case BmfParamDirection::Unknown: break;
     }
     return "unknown";
-}
-
-static void emit_value(JsonWriter &w, const BmfValue &v) {
-    switch (v.kind) {
-        case BmfValueKind::Empty:
-            w.raw("null");
-            break;
-        case BmfValueKind::Boolean:
-            w.boolean(v.b);
-            break;
-        case BmfValueKind::Sint32:
-            w.i32(v.i32);
-            break;
-        case BmfValueKind::String:
-            w.bmf_string(v.str);
-            break;
-        case BmfValueKind::BooleanArray:
-            w.raw('[');
-            for (uint32_t i = 0; i < v.count; ++i) {
-                if (i > 0) w.raw(", ");
-                w.boolean(v.b_arr[i]);
-            }
-            w.raw(']');
-            break;
-        case BmfValueKind::Sint32Array:
-            w.raw('[');
-            for (uint32_t i = 0; i < v.count; ++i) {
-                if (i > 0) w.raw(", ");
-                w.i32(v.i32_arr[i]);
-            }
-            w.raw(']');
-            break;
-        case BmfValueKind::StringArray:
-            w.raw('[');
-            for (uint32_t i = 0; i < v.count; ++i) {
-                if (i > 0) w.raw(", ");
-                w.bmf_string(v.str_arr[i]);
-            }
-            w.raw(']');
-            break;
-        case BmfValueKind::RawBytes:
-            w.hex_bytes(v.raw);
-            break;
-    }
 }
 
 static void emit_flavors(JsonWriter &w, uint32_t flavor) {
@@ -180,7 +51,7 @@ static void emit_qualifiers(JsonWriter &w, const BmfQualifier *quals,
         w.pad(depth + 1);
         w.raw("{\n");
         w.key("name", depth + 2);
-        w.bmf_string(q.name);
+        w.quoted(q.name);
         w.raw(",\n");
         w.key("type", depth + 2);
         w.raw('"');
@@ -190,7 +61,7 @@ static void emit_qualifiers(JsonWriter &w, const BmfQualifier *quals,
         w.boolean(q.value.is_array);
         w.raw(",\n");
         w.key("value", depth + 2);
-        emit_value(w, q.value);
+        w.value(q.value);
         w.raw(",\n");
         w.key("flavors", depth + 2);
         emit_flavors(w, q.flavor);
@@ -210,7 +81,7 @@ static void emit_qualifiers(JsonWriter &w, const BmfQualifier *quals,
 
 static void emit_property_fields(JsonWriter &w, const BmfProperty &p, int depth) {
     w.key("name", depth);
-    w.bmf_string(p.name);
+    w.quoted(p.name);
     w.raw(",\n");
     w.key("type", depth);
     w.raw('"');
@@ -221,7 +92,7 @@ static void emit_property_fields(JsonWriter &w, const BmfProperty &p, int depth)
     if (!p.object_type.empty()) {
         w.raw(",\n");
         w.key("object_type", depth);
-        w.bmf_string(p.object_type);
+        w.quoted(p.object_type);
     }
     if (p.has_array_max) {
         w.raw(",\n");
@@ -231,7 +102,7 @@ static void emit_property_fields(JsonWriter &w, const BmfProperty &p, int depth)
     if (p.has_default) {
         w.raw(",\n");
         w.key("default_value", depth);
-        emit_value(w, p.default_value);
+        w.value(p.default_value);
     }
     w.raw(",\n");
     w.key("qualifiers", depth);
@@ -243,7 +114,7 @@ static void emit_method(JsonWriter &w, const BmfMethod &m, int depth) {
     w.pad(depth);
     w.raw("{\n");
     w.key("name", depth + 1);
-    w.bmf_string(m.name);
+    w.quoted(m.name);
     w.raw(",\n");
     w.key("qualifiers", depth + 1);
     emit_qualifiers(w, m.qualifiers, m.qualifier_count, depth + 1);
@@ -294,20 +165,20 @@ static void emit_class(JsonWriter &w, const BmfClass &c, int depth) {
     w.boolean(c.is_instance);
     w.raw(",\n");
     w.key("name", depth + 1);
-    w.bmf_string(c.name);
+    w.quoted(c.name);
     w.raw(",\n");
     w.key("superclass", depth + 1);
-    w.bmf_string(c.superclass);
+    w.quoted(c.superclass);
     w.raw(",\n");
     w.key("namespace", depth + 1);
-    w.bmf_string(c.ns);
+    w.quoted(c.ns);
     w.raw(",\n");
     w.key("class_flags", depth + 1);
     if (c.has_class_flags) w.i32(c.class_flags);
     else w.raw("null");
     w.raw(",\n");
     w.key("guid", depth + 1);
-    w.bmf_string(c.guid);
+    w.quoted(c.guid);
     w.raw(",\n");
     w.key("qualifiers", depth + 1);
     emit_qualifiers(w, c.qualifiers, c.qualifier_count, depth + 1);

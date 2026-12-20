@@ -55,7 +55,6 @@ void *bmf_arena_alloc(BmfArena *arena, size_t bytes, size_t align) {
         return nullptr;
 
     const size_t hdr_size = arena_header_size();
-    bool ok = false;
 
     // Try current chunk first.
     if (arena->head) {
@@ -99,7 +98,6 @@ void *bmf_arena_alloc(BmfArena *arena, size_t bytes, size_t align) {
 
     const size_t base_addr = reinterpret_cast<uintptr_t>(chunk) + hdr_size;
     const size_t pad = (align - (base_addr & (align - 1u))) & (align - 1u);
-    (void)ok;
     if (pad > chunk->cap || bytes > chunk->cap - pad)
         return nullptr;
     uint8_t *ptr = reinterpret_cast<uint8_t *>(chunk) + hdr_size + pad;

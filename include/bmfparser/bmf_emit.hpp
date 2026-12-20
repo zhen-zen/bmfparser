@@ -11,6 +11,7 @@
 
 #include "bmfparser/bmf_core.hpp"
 
+#include <cstdlib>
 #include <string>
 
 struct BmfMofOptions {
@@ -18,8 +19,15 @@ struct BmfMofOptions {
     bool bmf2mof_compat = false;
 };
 
+namespace bmf_detail {
+inline void *stdlib_alloc(size_t bytes, void * /*ctx*/) { return std::malloc(bytes); }
+inline void  stdlib_free(void *ptr, size_t /*bytes*/, void * /*ctx*/) { std::free(ptr); }
+}  // namespace bmf_detail
+
 // Userspace malloc/free-backed allocator for BmfArena.
-BmfAllocator bmf_stdlib_allocator();
+inline BmfAllocator bmf_stdlib_allocator() {
+    return BmfAllocator { bmf_detail::stdlib_alloc, bmf_detail::stdlib_free, nullptr };
+}
 
 // Compact IORegistry-aligned JSON projection (matches the 1B layout).
 std::string bmf_emit_json(const BmfDocument &doc, int indent_step = 2);

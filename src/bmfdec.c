@@ -1,6 +1,17 @@
 /*
+    SPDX-License-Identifier: GPL-2.0-only
+
     bmfdec.c - Decompress binary MOF file (BMF)
     Copyright (C) 2017  Pali Rohár <pali.rohar@gmail.com>
+
+    Imported from https://github.com/pali/bmfdec
+    Upstream commit: c7b72f6ece126a8f686d66402009a14cb032a769
+
+    Local modifications:
+      - Added KERNEL / userspace conditional includes and logging.
+      - Switched bitstream reader to byte-wise LE loads to eliminate odd-length
+        tail overreads and unaligned 16-bit accesses.
+      - Initialized bit buffer state and added entry parameter validation.
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -16,22 +27,33 @@
     51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 */
 
+#ifdef KERNEL
+#include <IOKit/IOLib.h>
+#include <libkern/libkern.h>
 #include <stdint.h>
+#include <stddef.h>
+#else
+#include <stddef.h>
+#include <stdint.h>
+#ifdef DEBUG
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <errno.h>
+#endif
+#endif
 
 #define INLINE static inline
 
 typedef uint8_t __u8;
-typedef uint32_t __u32;
 typedef uint16_t __u16;
+typedef uint32_t __u32;
 
 #ifdef DEBUG
-#define LOG_DECOMP(...) fprintf(stderr, __VA_ARGS__)
+#  ifdef KERNEL
+#    define LOG_DECOMP(...) do { IOLog("bmfdec: " __VA_ARGS__); } while (0)
+#  else
+#    define LOG_DECOMP(...) do { fprintf(stderr, "bmfdec: " __VA_ARGS__); } while (0)
+#  endif
 #else
-#define LOG_DECOMP(...)
+#  define LOG_DECOMP(...) do { } while (0)
 #endif
 
 /*
@@ -64,120 +86,135 @@ See file COPYING for details.
 
 #define M_MOVSB(D,S,C) for(;(C);(C)--) *((__u8*)(D)++)=*((__u8*)(S)++)
 
-#if !defined(le16_to_cpu)
-    /* for old kernel versions - works only on i386 */
-    #define le16_to_cpu(v) (v)
-#endif
+/* for reading and writing from/to bitstream */
+typedef struct {
+  __u32 buf;          /* bit buffer */
+  int pb;             /* already read bits from buf */
+  const __u8 *pd;     /* first unread input byte */
+  const __u8 *pe;     /* one past end of input data */
+} bits_t;
 
-/* for reading and writting from/to bitstream */
-typedef
- struct {
-   __u32 buf;	/* bit buffer */
-     int pb;	/* already readed bits from buf */
-   __u16 *pd;	/* first not readed input data */
-   __u16 *pe;	/* after end of data */
- } bits_t;
+static const unsigned dblb_bmsk[] = {
+  0x0, 0x1, 0x3, 0x7, 0xF, 0x1F, 0x3F, 0x7F, 0xFF,
+  0x1FF, 0x3FF, 0x7FF, 0xFFF, 0x1FFF, 0x3FFF, 0x7FFF, 0xFFFF
+};
 
-const unsigned dblb_bmsk[]=
-   {0x0,0x1,0x3,0x7,0xF,0x1F,0x3F,0x7F,0xFF,
-    0x1FF,0x3FF,0x7FF,0xFFF,0x1FFF,0x3FFF,0x7FFF,0xFFFF};
-
-/* read next 16 bits from input */
+/* read next 16 bits from input in little-endian order without overreading */
 #define RDN_G16(bits) \
-   { \
-    (bits).buf>>=16; \
-    (bits).pb-=16; \
-    if((bits).pd<(bits).pe) \
-    { \
-     (bits).buf|=((__u32)(le16_to_cpu(*((bits).pd++))))<<16; \
-    }; \
-   }
+  do { \
+    (bits).buf >>= 16; \
+    (bits).pb -= 16; \
+    if ((size_t)((bits).pe - (bits).pd) >= 2u) { \
+      __u32 _lo = (__u32)(bits).pd[0]; \
+      __u32 _hi = (__u32)(bits).pd[1]; \
+      (bits).pd += 2; \
+      (bits).buf |= (_lo | (_hi << 8)) << 16; \
+    } else if ((bits).pd < (bits).pe) { \
+      __u32 _lo = (__u32)(bits).pd[0]; \
+      (bits).pd += 1; \
+      (bits).buf |= _lo << 16; \
+    } \
+  } while (0)
 
 /* prepares at least 16 bits for reading */
-#define RDN_PR(bits,u) \
-   { \
-    if((bits).pb>=16) RDN_G16(bits); \
-    u=(bits).buf>>(bits).pb; \
-   }
+#define RDN_PR(bits, u) \
+  do { \
+    if ((bits).pb >= 16) RDN_G16(bits); \
+    (u) = (bits).buf >> (bits).pb; \
+  } while (0)
 
 /* initializes reading from bitstream */
-INLINE void dblb_rdi(bits_t *pbits,void *pin,unsigned lin)
+INLINE void dblb_rdi(bits_t *pbits, const void *pin, size_t lin)
 {
-  pbits->pb=32;
-  pbits->pd=(__u16*)pin;
-  pbits->pe=pbits->pd+((lin+1)>>1);
+  pbits->buf = 0;
+  pbits->pb = 32;
+  pbits->pd = (const __u8 *)pin;
+  pbits->pe = pbits->pd + lin;
 }
 
 /* reads n<=16 bits from bitstream *pbits */
-INLINE unsigned dblb_rdn(bits_t *pbits,int n)
+INLINE unsigned dblb_rdn(bits_t *pbits, int n)
 {
   unsigned u;
-  RDN_PR(*pbits,u);
-  pbits->pb+=n;
-  u&=dblb_bmsk[n];
+  RDN_PR(*pbits, u);
+  pbits->pb += n;
+  u &= dblb_bmsk[n];
   return u;
 }
 
 INLINE int dblb_rdlen(bits_t *pbits)
-{ unsigned u;
-  RDN_PR(*pbits,u);
-  switch (u&15)
-  { case  1: case  3: case  5: case  7:
+{
+  unsigned u;
+  RDN_PR(*pbits, u);
+  switch (u & 15) {
+    case  1: case  3: case  5: case  7:
     case  9: case 11: case 13: case 15:
-      pbits->pb++;     return 3;
+      pbits->pb += 1;     return 3;
     case  2: case  6:
     case 10: case 14:
-      pbits->pb+=2+1;  return (1&(u>>2))+4;
+      pbits->pb += 2 + 1; return (int)(1 & (u >> 2)) + 4;
     case  4: case 12:
-      pbits->pb+=3+2;  return (3&(u>>3))+6;
+      pbits->pb += 3 + 2; return (int)(3 & (u >> 3)) + 6;
     case  8:
-      pbits->pb+=4+3;  return (7&(u>>4))+10;
-    case  0: ;
+      pbits->pb += 4 + 3; return (int)(7 & (u >> 4)) + 10;
+    case  0:
+      break;
   }
-  switch ((u>>4)&15)
-  { case  1: case  3: case  5: case  7:
+  switch ((u >> 4) & 15) {
+    case  1: case  3: case  5: case  7:
     case  9: case 11: case 13: case 15:
-      pbits->pb+=5+4;  return (15&(u>>5))+18;
+      pbits->pb += 5 + 4; return (int)(15 & (u >> 5)) + 18;
     case  2: case  6:
     case 10: case 14:
-      pbits->pb+=6+5;  return (31&(u>>6))+34;
+      pbits->pb += 6 + 5; return (int)(31 & (u >> 6)) + 34;
     case  4: case 12:
-      pbits->pb+=7+6;  return (63&(u>>7))+66;
+      pbits->pb += 7 + 6; return (int)(63 & (u >> 7)) + 66;
     case  8:
-      pbits->pb+=8+7;  return (127&(u>>8))+130;
-    case  0: ;
+      pbits->pb += 8 + 7; return (int)(127 & (u >> 8)) + 130;
+    case  0:
+      break;
   }
-  pbits->pb+=9;
-  if(u&256) return dblb_rdn(pbits,8)+258;
+  pbits->pb += 9;
+  if (u & 256)
+    return (int)dblb_rdn(pbits, 8) + 258;
   return -1;
 }
 
 INLINE int dblb_decrep(bits_t *pbits, __u8 **p, void *pout, __u8 *pend,
-		 int repoffs, int k, int flg)
-{ int replen;
+                       int repoffs, int k, int flg)
+{
+  int replen;
   __u8 *r;
 
-  if(repoffs==0){LOG_DECOMP("DMSDOS: decrb: zero offset ?\n");return -2;}
-  if(repoffs==0x113f)
-  { 
-    int pos=*p-(__u8*)pout;
+  if (repoffs == 0) {
+    LOG_DECOMP("DMSDOS: decrb: zero offset ?\n");
+    return -2;
+  }
+  if (repoffs == 0x113f) {
+    int pos = (int)(*p - (__u8 *)pout);
     LOG_DECOMP("DMSDOS: decrb: 0x113f sync found.\n");
-    if((pos%512) && !(flg&0x4000))
-    { LOG_DECOMP("DMSDOS: decrb: sync at decompressed pos %d ?\n",pos);
+    if ((pos % 512) && !(flg & 0x4000)) {
+      LOG_DECOMP("DMSDOS: decrb: sync at decompressed pos %d ?\n", pos);
       return -2;
     }
     return 0;
   }
-  replen=dblb_rdlen(pbits)+k;
+  replen = dblb_rdlen(pbits) + k;
 
-  if(replen<=0)
-    {LOG_DECOMP("DMSDOS: decrb: illegal count ?\n");return -2;}
-  if((__u8*)pout+repoffs>*p)
-    {LOG_DECOMP("DMSDOS: decrb: of>pos ?\n");return -2;}
-  if(*p+replen>pend)
-    {LOG_DECOMP("DMSDOS: decrb: output overfill ?\n");return -2;}
-  r=*p-repoffs;
-  M_MOVSB(*p,r,replen);
+  if (replen <= 0) {
+    LOG_DECOMP("DMSDOS: decrb: illegal count ?\n");
+    return -2;
+  }
+  if ((ptrdiff_t)repoffs > *p - (__u8 *)pout) {
+    LOG_DECOMP("DMSDOS: decrb: of>pos ?\n");
+    return -2;
+  }
+  if ((ptrdiff_t)replen > pend - *p) {
+    LOG_DECOMP("DMSDOS: decrb: output overfill ?\n");
+    return -2;
+  }
+  r = *p - repoffs;
+  M_MOVSB(*p, r, replen);
   return 0;
 }
 
@@ -185,188 +222,86 @@ INLINE int dblb_decrep(bits_t *pbits, __u8 **p, void *pout, __u8 *pend,
 /* flg=0x4000 is used, when called from stacker_dec.c, because of
    stacker does not store original cluster size and it can mean,
    that last cluster in file can be ended by garbage */
-int ds_dec(void* pin,int lin, void* pout, int lout, int flg)
-{ 
+int ds_dec(const void *pin, int lin, void *pout, int lout, int flg)
+{
   __u8 *p, *pend;
   unsigned u, repoffs;
   int r;
   bits_t bits;
 
-  dblb_rdi(&bits,pin,lin);
-  p=(__u8*)pout;pend=p+lout;
-  if((dblb_rdn(&bits,16))!=0x5344) return -1;
-    
-  u=dblb_rdn(&bits,16);
-  u=((u&0xff)<<8)|((u>>8)&0xff);
-  LOG_DECOMP("DMSDOS: DS decompression version %d\n",u);
-  
-  do
-  { r=0;
-    RDN_PR(bits,u);
-    switch(u&3)
-    {
-      case 0:
-	bits.pb+=2+6;
-	repoffs=(u>>2)&63;
-	r=dblb_decrep(&bits,&p,pout,pend,repoffs,-1,flg);
-	break;
-      case 1:
-	bits.pb+=2+7;
-	*(p++)=(u>>2)|128;
-	break;
-      case 2:
-	bits.pb+=2+7;
-	*(p++)=(u>>2)&127;
-	break;
-      case 3:
-	if(u&4) {  bits.pb+=3+12; repoffs=((u>>3)&4095)+320; }
-	else  {  bits.pb+=3+8;  repoffs=((u>>3)&255)+64; };
-	r=dblb_decrep(&bits,&p,pout,pend,repoffs,-1,flg);
-	break;
-    }
-  }while((r==0)&&(p<pend)&&(bits.pd<bits.pe||(bits.pd==bits.pe&&bits.pb<16)));
-  
-  if(r<0) return r;
+  if (!pin || !pout || lin < 4 || lout <= 0)
+    return -1;
 
-  if(!(flg&0x4000))
-  { 
-    u=dblb_rdn(&bits,3);if(u==7) u=dblb_rdn(&bits,12)+320;
-    if(u!=0x113f)
-    { LOG_DECOMP("DMSDOS: decrb: final sync not found?\n");
+  dblb_rdi(&bits, pin, (size_t)lin);
+  p = (__u8 *)pout;
+  pend = p + lout;
+  if (dblb_rdn(&bits, 16) != 0x5344)
+    return -1;
+
+  u = dblb_rdn(&bits, 16);
+  u = ((u & 0xffu) << 8) | ((u >> 8) & 0xffu);
+  LOG_DECOMP("DMSDOS: DS decompression version %u\n", u);
+
+  do {
+    r = 0;
+    RDN_PR(bits, u);
+    switch (u & 3) {
+      case 0:
+        bits.pb += 2 + 6;
+        repoffs = (u >> 2) & 63;
+        r = dblb_decrep(&bits, &p, pout, pend, (int)repoffs, -1, flg);
+        break;
+      case 1:
+        bits.pb += 2 + 7;
+        *(p++) = (__u8)((u >> 2) | 128);
+        break;
+      case 2:
+        bits.pb += 2 + 7;
+        *(p++) = (__u8)((u >> 2) & 127);
+        break;
+      case 3:
+        if (u & 4) {
+          bits.pb += 3 + 12;
+          repoffs = ((u >> 3) & 4095) + 320;
+        } else {
+          bits.pb += 3 + 8;
+          repoffs = ((u >> 3) & 255) + 64;
+        }
+        r = dblb_decrep(&bits, &p, pout, pend, (int)repoffs, -1, flg);
+        break;
+    }
+  } while ((r == 0) && (p < pend) && (bits.pd < bits.pe || (bits.pd == bits.pe && bits.pb < 16)));
+
+  if (r < 0)
+    return r;
+
+  if (!(flg & 0x4000)) {
+    u = dblb_rdn(&bits, 3);
+    if (u == 7)
+      u = dblb_rdn(&bits, 12) + 320;
+    if (u != 0x113f) {
+      LOG_DECOMP("DMSDOS: decrb: final sync not found?\n");
       return -2;
     }
   }
 
-  return p-(__u8*)pout;
+  return (int)(p - (__u8 *)pout);
 }
 
 /*
  * BMF file is compressed by DS-01 algorithm with additional header:
  * 4 bytes: 46 4f 4d 42 - 'F' 'O' 'M' 'B'
  * 4 bytes: 01 00 00 00 - version 0x01
- * 4 bytes: size of compressed data (low endian) without this header
- * 4 bytes: size of decompressed data (low endian) without this header
+ * 4 bytes: size of compressed data (little endian) without this header
+ * 4 bytes: size of decompressed data (little endian) without this header
  */
 
 /*
  * Decompressed part of BMF file contains:
  * 4 bytes: 46 4f 4d 42 - 'F' 'O' 'M' 'B'
- * 4 bytes: N = size of first part (low endian) since beginning
+ * 4 bytes: N = size of first part (little endian) since beginning
  * N-8 bytes: first part data
  * 16 bytes: 42 4d 4f 46 51 55 41 4c 46 4c 41 56 4f 52 31 31 - "BMOFQUALFLAVOR11"
- * 4 bytes: M = count of 4 bytes (low endian) after
+ * 4 bytes: M = count of 8-byte flavor entries (little endian) after
  * M*8 bytes: second part data
  */
-
-static int process_data(char *data, uint32_t size, FILE *fout) {
-  size_t ret = fwrite(data, 1, size, fout);
-  return (ret == size) ? 0 : 1;
-}
-
-#undef process_data
-static int process_data(char *data, uint32_t size, FILE *fout);
-
-int main(int argc, char *argv[]) {
-  FILE *fin;
-  FILE *fout;
-  uint32_t *pin;
-  char *pout;
-  long sin;
-  size_t lin;
-  uint32_t lout;
-  int ret;
-  if ((argc != 1 && argc != 2 && argc != 3) || (argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0))) {
-    fprintf(stderr, "Usage: %s [input_file [output_file]]\n", argv[0]);
-    return 1;
-  }
-  if (argc >= 2) {
-    fin = fopen(argv[1], "rb");
-    if (!fin) {
-      fprintf(stderr, "Cannot open input file %s: %s\n", argv[1], strerror(errno));
-      return 1;
-    }
-  } else {
-    fin = stdin;
-  }
-  if (fseek(fin, 0, SEEK_END) == 0) {
-    sin = ftell(fin);
-    if (sin < 0) {
-      fprintf(stderr, "Cannot determinate size of input file %s: %s\n", argc >= 2 ? argv[1] : "(stdin)", strerror(errno));
-      if (argc >= 2)
-        fclose(fin);
-      return 1;
-    }
-    ++sin;
-    rewind(fin);
-    if (sin > 0x800000) {
-      fprintf(stderr, "Size of input file %s too large\n", argc >= 2 ? argv[1] : "(stdin)");
-      if (argc >= 2)
-        fclose(fin);
-      return 1;
-    }
-  } else {
-    sin = 0x800000;
-  }
-  pin = malloc(sin);
-  if (!pin) {
-    fprintf(stderr, "Cannot allocate memory for input file %s\n", argc >= 2 ? argv[1] : "(stdin)");
-    if (argc >= 2)
-      fclose(fin);
-    return 1;
-  }
-  lin = fread(pin, 1, sin, fin);
-  if (ferror(fin)) {
-    fprintf(stderr, "Failed to read data from input file %s\n", argc >= 2 ? argv[1] : "(stdin)");
-    free(pin);
-    if (argc >= 2)
-      fclose(fin);
-    return 1;
-  } else if (!feof(fin)) {
-    fprintf(stderr, "Data too large in input file %s\n", argc >= 2 ? argv[1] : "(stdin)");
-    free(pin);
-    if (argc >= 2)
-      fclose(fin);
-    return 1;
-  }
-  if (argc >= 2)
-    fclose(fin);
-  if (lin <= 16 || pin[0] != 0x424D4F46 || pin[1] != 0x00000001 || pin[2] != (uint32_t)lin-16) {
-    fprintf(stderr, "Invalid input\n");
-    free(pin);
-    return 1;
-  }
-  lout = pin[3];
-  if (lout > 0x2000000) {
-    fprintf(stderr, "Invalid input\n");
-    free(pin);
-    return 1;
-  }
-  pout = malloc(lout);
-  if (!pout) {
-    fprintf(stderr, "Cannot allocate memory for decompression\n");
-    free(pin);
-    return 1;
-  }
-  if (ds_dec((char *)pin+16, lin-16, pout, lout, 0) != (int)lout) {
-    fprintf(stderr, "Decompress failed\n");
-    free(pin);
-    free(pout);
-    return 1;
-  }
-  free(pin);
-  if (argc >= 3) {
-    fout = fopen(argv[2], "wb");
-    if (!fout) {
-      fprintf(stderr, "Cannot open output file %s: %s\n", argv[2], strerror(errno));
-      free(pout);
-      return 1;
-    }
-  } else {
-    fout = stdout;
-  }
-  ret = process_data(pout, lout, fout);
-  free(pout);
-  if (argc >= 3)
-    fclose(fout);
-  return ret;
-}

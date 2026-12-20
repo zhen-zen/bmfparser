@@ -682,6 +682,44 @@ static int dump_file_mode(const char *mode, const char *path) {
     return 0;
 }
 
+static void test_arena_exact_chunk_size() {
+    struct Recorder {
+        std::vector<size_t> alloc_sizes;
+        std::vector<size_t> free_sizes;
+    } rec;
+
+    BmfAllocator allocator {
+        [](size_t bytes, void *ctx) -> void * {
+            static_cast<Recorder *>(ctx)->alloc_sizes.push_back(bytes);
+            return std::malloc(bytes);
+        },
+        [](void *ptr, size_t bytes, void *ctx) {
+            static_cast<Recorder *>(ctx)->free_sizes.push_back(bytes);
+            std::free(ptr);
+        },
+        &rec,
+    };
+
+    BmfArena arena {};
+    bmf_arena_init(&arena, allocator, 65536u, 4096u);
+    void *p1 = bmf_arena_alloc(&arena, 64u);
+    CHECK(p1 != nullptr);
+    CHECK(rec.alloc_sizes.size() == 1u);
+    CHECK(rec.alloc_sizes[0] == 4096u);
+
+    // Force a second normal chunk allocation.
+    void *p2 = bmf_arena_alloc(&arena, 3000u);
+    void *p3 = bmf_arena_alloc(&arena, 2000u);
+    CHECK(p2 != nullptr && p3 != nullptr);
+    CHECK(rec.alloc_sizes.size() == 2u);
+    CHECK(rec.alloc_sizes[1] == 4096u);
+
+    bmf_arena_destroy(&arena);
+    CHECK(rec.free_sizes.size() == 2u);
+    CHECK(rec.free_sizes[0] == 4096u);
+    CHECK(rec.free_sizes[1] == 4096u);
+}
+
 int main(int argc, char *argv[]) {
     if (argc == 3 && (strcmp(argv[1], "--ast") == 0 ||
                       strcmp(argv[1], "--mof") == 0 ||
@@ -696,6 +734,7 @@ int main(int argc, char *argv[]) {
     }
 
     test_helpers();
+    test_arena_exact_chunk_size();
     test_rich_synthetic_bmf();
     test_malformed_inputs();
 

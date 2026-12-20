@@ -71,13 +71,17 @@ void *bmf_arena_alloc(BmfArena *arena, size_t bytes, size_t align) {
     }
 
     // Need a new chunk. Include alignment padding so returned pointer satisfies align.
+    // Subtract hdr_size so normal allocations fit within exact chunk_size (e.g., 4096 B page/zone).
     const size_t extra_align = (align > 8u) ? align : 0u;
     if (bytes > SIZE_MAX - extra_align)
         return nullptr;
     const size_t needed_payload = bytes + extra_align;
-    const size_t payload_cap = (needed_payload > arena->chunk_size)
+    const size_t default_payload = (arena->chunk_size > hdr_size)
+                                       ? (arena->chunk_size - hdr_size)
+                                       : 256u;
+    const size_t payload_cap = (needed_payload > default_payload)
                                    ? needed_payload
-                                   : arena->chunk_size;
+                                   : default_payload;
     if (payload_cap > SIZE_MAX - hdr_size)
         return nullptr;
     const size_t total = hdr_size + payload_cap;

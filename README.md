@@ -2,26 +2,53 @@
 
 Standalone, freestanding C++14 parser and decompressor for Windows WMI Binary MOF (BMF) buffers.
 
-Designed to compile cleanly in both userspace CLI/test tools and kernel environments (such as macOS IOKit kexts) with zero STL, exception, RTTI, or OS-framework dependencies in the core library.
+## Architecture
 
-## Status (Stage 1)
-
-- `src/bmfdec.c` — Hardened DS-01 decompressor (byte-wise LE bitstream reader, odd-length tail safe)
-- `include/bmfparser/bmf_codec.hpp`, `src/bmf_codec.cpp` — Allocation-free `bmf_probe()` and `bmf_decompress_into()`
-- `tests/test_codec.cpp` — ASan/UBSan codec regression suite
-
-Planned next stages:
-- Stage 2: Bounded core parser (`bmf_core`) & lossless `--ast` JSON output
-- Stage 3: Standard MOF text emitter (`--mof`) verified against `pali/bmfdec`
-- Stage 4: Compact IORegistry-aligned JSON emitter (`--json`), CLI, and CI
-- Stage 5: `YogaSMC` integration (`bmf_iokit` adapter)
+- **Layer 1 — Codec** (`src/bmfdec.c`, `include/bmfparser/bmf_codec.hpp`, `src/bmf_codec.cpp`)
+  - Allocation-free, freestanding C11/C++14 (`-fno-exceptions -fno-rtti`).
+  - Byte-wise little-endian DS-01 decompressor (odd-length tail safe, zero unaligned loads).
+  - `bmf_probe()` + `bmf_decompress_into()` with strict header/payload bounds validation.
+- **Layer 2 — Core parser** (`include/bmfparser/bmf_core.hpp`, `src/bmf_core.cpp`)
+  - Freestanding C++14 producing a lossless, arena-backed `BmfDocument` AST via a caller-supplied `BmfAllocator`.
+  - Preserves classes and duplicate `instance of` records, binary property types/array bounds, generic array qualifiers (`ValueMap`, `Values`, etc.), `BMOFQUALFLAVOR11` qualifier flavors, and merged `ID`-ordered method parameters with ASCII case-insensitive CIM keyword matching (including lowercase `id`/`in`/`out`).
+  - Zero STL, `<stdio.h>`, `<uuid/uuid.h>`, `malloc`/`free`, or IOKit dependencies — safe to embed directly inside macOS kexts (`YogaSMC`).
+- **Layer 3 — Userspace emitters & CLI** (`include/bmfparser/bmf_emit.hpp`, `src/bmf_emit_*.cpp`, `src/cli_main.cpp`)
+  - `--json` (default): compact IORegistry-aligned JSON projection.
+  - `--mof`: standard MOF text (includes `instance of` objects and `ValueMap`/`Values`).
+  - `--mof-compat`: standard MOF text matching `pali/bmfdec`'s `bmf2mof` byte-for-byte.
+  - `--ast`: lossless 1:1 `BmfDocument` AST JSON (declaration order, binary types, flavors, source offsets, diagnostics).
+  - `-d` / `--decompress`: raw decompressed binary output.
 
 ## Build & Test
 
 ```sh
-make
-make test
+make          # builds build/libbmfcore.a and build/bmfparser
+make test     # builds and runs ASan + UBSan unit tests and build/bmfparser_san
 ```
+
+## CLI Usage
+
+```sh
+./build/bmfparser file.bmf                 # compact JSON (default)
+./build/bmfparser --mof file.bmf           # standard MOF text
+./build/bmfparser --mof-compat file.bmf    # bmf2mof-compatible MOF text
+./build/bmfparser --ast file.bmf           # lossless AST JSON
+./build/bmfparser -d file.bmf > out.bin    # decompress only
+cat file.bmf | ./build/bmfparser --json -  # read from stdin
+```
+
+Exit code is `0` on success and `1` on any read, decompression, or parse error.
+
+## Kernel Integration Notes
+
+Embed only these 5 freestanding files into a kext target (compiled with `-std=c++14 -fno-exceptions -fno-rtti`):
+- `src/bmfdec.c`
+- `src/bmf_codec.cpp`
+- `src/bmf_core.cpp`
+- `include/bmfparser/bmf_codec.hpp`
+- `include/bmfparser/bmf_core.hpp`
+
+Provide a `BmfAllocator` backed by `IOMalloc`/`IOFree`, decompress with `bmf_probe()` + `bmf_decompress_into()`, parse with `bmf_parse()`, convert `BmfDocument` to `OSDictionary`/`OSArray` in a thin kext adapter, and release all AST memory in one call to `bmf_arena_destroy()`.
 
 ## License
 
@@ -29,5 +56,5 @@ GPL-2.0-only. See [LICENSE](LICENSE).
 
 ## Credits
 
-- [pali/bmfdec](https://github.com/pali/bmfdec) (`c7b72f6ece126a8f686d66402009a14cb032a769`): DS-01 decompressor and reference BMF format implementation
-- DMSDOS `dblspace_dec.c` contributors (Frank Gockel, Pavel Pisa, et al.)
+- [pali/bmfdec](https://github.com/pali/bmfdec) (`c7b72f6ece126a8f686d66402009a14cb032a769`): DS-01 decompressor and reference BMF format implementation (`bmf2mof`).
+- DMSDOS `dblspace_dec.c` contributors (Frank Gockel, Pavel Pisa, et al.).

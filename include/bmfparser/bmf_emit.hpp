@@ -21,6 +21,9 @@ struct BmfMofOptions {
 // Userspace malloc/free-backed allocator for BmfArena.
 BmfAllocator bmf_stdlib_allocator();
 
+// Compact IORegistry-aligned JSON projection (matches the 1B layout).
+std::string bmf_emit_json(const BmfDocument &doc, int indent_step = 2);
+
 // Standard textual MOF emitter anchored to pali/bmfdec's bmf2mof.
 std::string bmf_emit_mof(const BmfDocument &doc, BmfMofOptions opts = {});
 

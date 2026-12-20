@@ -13,8 +13,16 @@
 
 #include <string>
 
+struct BmfMofOptions {
+    // When true, matches pali/bmfdec bmf2mof output (omits instances and array qualifiers).
+    bool bmf2mof_compat = false;
+};
+
 // Userspace malloc/free-backed allocator for BmfArena.
 BmfAllocator bmf_stdlib_allocator();
+
+// Standard textual MOF emitter anchored to pali/bmfdec's bmf2mof.
+std::string bmf_emit_mof(const BmfDocument &doc, BmfMofOptions opts = {});
 
 // Lossless 1:1 JSON representation of BmfDocument (declaration order, binary
 // types, array bounds, all qualifiers with flavors & source offsets, and

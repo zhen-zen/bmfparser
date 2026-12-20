@@ -630,7 +630,7 @@ static void test_malformed_inputs() {
     }
 }
 
-static int dump_ast_file(const char *path) {
+static int dump_file_mode(const char *mode, const char *path) {
     size_t raw_len = 0;
     uint8_t *raw = read_file_exact(path, &raw_len);
     if (!raw) return 1;
@@ -670,18 +670,28 @@ static int dump_ast_file(const char *path) {
         return 1;
     }
 
-    std::string json = bmf_emit_ast_json(doc);
-    fwrite(json.data(), 1, json.size(), stdout);
+    std::string out;
+    if (strcmp(mode, "--ast") == 0)
+        out = bmf_emit_ast_json(doc);
+    else if (strcmp(mode, "--mof") == 0)
+        out = bmf_emit_mof(doc, BmfMofOptions { false });
+    else
+        out = bmf_emit_mof(doc, BmfMofOptions { true });
+    fwrite(out.data(), 1, out.size(), stdout);
     bmf_arena_destroy(&arena);
     return 0;
 }
 
 int main(int argc, char *argv[]) {
-    if (argc == 3 && strcmp(argv[1], "--ast") == 0)
-        return dump_ast_file(argv[2]);
+    if (argc == 3 && (strcmp(argv[1], "--ast") == 0 ||
+                      strcmp(argv[1], "--mof") == 0 ||
+                      strcmp(argv[1], "--mof-compat") == 0)) {
+        return dump_file_mode(argv[1], argv[2]);
+    }
 
     if (argc != 1) {
-        fprintf(stderr, "Usage:\n  %s\n  %s --ast <file.bmf|.bin>\n", argv[0], argv[0]);
+        fprintf(stderr, "Usage:\n  %s\n  %s <--ast|--mof|--mof-compat> <file.bmf|.bin>\n",
+                argv[0], argv[0]);
         return 1;
     }
 

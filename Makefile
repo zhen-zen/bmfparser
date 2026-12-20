@@ -26,7 +26,7 @@ TEST_CORE  := $(BUILD_DIR)/test_core
 
 .PHONY: all test clean
 
-all: $(LIB_CORE) $(BUILD_DIR)/bmf_emit_ast.o
+all: $(LIB_CORE) $(BUILD_DIR)/bmf_emit_ast.o $(BUILD_DIR)/bmf_emit_mof.o
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -41,6 +41,9 @@ $(BUILD_DIR)/bmf_core.o: src/bmf_core.cpp include/bmfparser/bmf_core.hpp include
 	$(CXX) $(CORE_CXXFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/bmf_emit_ast.o: src/bmf_emit_ast.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
+	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/bmf_emit_mof.o: src/bmf_emit_mof.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
 
 $(LIB_CORE): $(CORE_OBJS)
@@ -58,13 +61,16 @@ $(BUILD_DIR)/bmf_core_san.o: src/bmf_core.cpp include/bmfparser/bmf_core.hpp inc
 $(BUILD_DIR)/bmf_emit_ast_san.o: src/bmf_emit_ast.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
 	$(CXX) -std=c++14 -Wall -Wextra -Werror $(SAN_FLAGS) -Iinclude $(SYSROOT_FLAG) -c $< -o $@
 
+$(BUILD_DIR)/bmf_emit_mof_san.o: src/bmf_emit_mof.cpp include/bmfparser/bmf_emit.hpp include/bmfparser/bmf_core.hpp | $(BUILD_DIR)
+	$(CXX) -std=c++14 -Wall -Wextra -Werror $(SAN_FLAGS) -Iinclude $(SYSROOT_FLAG) -c $< -o $@
+
 $(TEST_CODEC): $(BUILD_DIR)/bmfdec_san.o $(BUILD_DIR)/bmf_codec_san.o tests/test_codec.cpp include/bmfparser/bmf_codec.hpp | $(BUILD_DIR)
 	$(CXX) -std=c++14 -Wall -Wextra -Werror $(SAN_FLAGS) -Iinclude $(SYSROOT_FLAG) -c tests/test_codec.cpp -o $(BUILD_DIR)/test_codec.o
 	$(CXX) $(SAN_FLAGS) $(SYSROOT_FLAG) $(BUILD_DIR)/bmfdec_san.o $(BUILD_DIR)/bmf_codec_san.o $(BUILD_DIR)/test_codec.o -o $@
 
-$(TEST_CORE): $(BUILD_DIR)/bmfdec_san.o $(BUILD_DIR)/bmf_codec_san.o $(BUILD_DIR)/bmf_core_san.o $(BUILD_DIR)/bmf_emit_ast_san.o tests/test_core.cpp | $(BUILD_DIR)
+$(TEST_CORE): $(BUILD_DIR)/bmfdec_san.o $(BUILD_DIR)/bmf_codec_san.o $(BUILD_DIR)/bmf_core_san.o $(BUILD_DIR)/bmf_emit_ast_san.o $(BUILD_DIR)/bmf_emit_mof_san.o tests/test_core.cpp | $(BUILD_DIR)
 	$(CXX) -std=c++14 -Wall -Wextra -Werror $(SAN_FLAGS) -Iinclude $(SYSROOT_FLAG) -c tests/test_core.cpp -o $(BUILD_DIR)/test_core.o
-	$(CXX) $(SAN_FLAGS) $(SYSROOT_FLAG) $(BUILD_DIR)/bmfdec_san.o $(BUILD_DIR)/bmf_codec_san.o $(BUILD_DIR)/bmf_core_san.o $(BUILD_DIR)/bmf_emit_ast_san.o $(BUILD_DIR)/test_core.o -o $@
+	$(CXX) $(SAN_FLAGS) $(SYSROOT_FLAG) $(BUILD_DIR)/bmfdec_san.o $(BUILD_DIR)/bmf_codec_san.o $(BUILD_DIR)/bmf_core_san.o $(BUILD_DIR)/bmf_emit_ast_san.o $(BUILD_DIR)/bmf_emit_mof_san.o $(BUILD_DIR)/test_core.o -o $@
 
 test: $(TEST_CODEC) $(TEST_CORE)
 	./$(TEST_CODEC)

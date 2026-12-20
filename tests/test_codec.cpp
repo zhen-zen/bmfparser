@@ -3,7 +3,7 @@
 //  test_codec.cpp
 //  bmfparser
 //
-//  ASan/UBSan unit and real-sample verification tests for Stage 1 (bmf_codec + bmfdec).
+//  ASan/UBSan unit and real-sample verification tests for Stage 1 (bmf_codec).
 
 #include "bmfparser/bmf_codec.hpp"
 
@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 static int g_failures = 0;
 
@@ -21,6 +22,77 @@ static int g_failures = 0;
             ++g_failures;                                                        \
         }                                                                        \
     } while (0)
+
+namespace {
+
+struct BitWriter {
+    std::vector<uint8_t> bytes;
+    uint64_t buf = 0;
+    unsigned bits = 0;
+
+    void push(uint32_t val, unsigned count) {
+        buf |= (static_cast<uint64_t>(val) << bits);
+        bits += count;
+        while (bits >= 8u) {
+            bytes.push_back(static_cast<uint8_t>(buf & 0xFFu));
+            buf >>= 8u;
+            bits -= 8u;
+        }
+    }
+
+    void flush() {
+        if (bits > 0u) {
+            bytes.push_back(static_cast<uint8_t>(buf & 0xFFu));
+            buf = 0;
+            bits = 0;
+        }
+    }
+
+    void push_header() {
+        push(0x5344u, 16u);  // "DS" LE
+        push(0x0100u, 16u);  // version 1
+    }
+
+    void push_lit(uint8_t b) {
+        if (b & 0x80u)
+            push(((static_cast<uint32_t>(b & 0x7Fu)) << 2) | 1u, 9u);
+        else
+            push(((static_cast<uint32_t>(b & 0x7Fu)) << 2) | 2u, 9u);
+    }
+
+    void push_offset(uint32_t offset) {
+        if (offset < 64u) {
+            push((offset << 2) | 0u, 8u);
+        } else if (offset < 320u) {
+            push(((offset - 64u) << 3) | 3u, 11u);
+        } else {
+            push(((offset - 320u) << 3) | 7u, 15u);
+        }
+    }
+
+    void push_len(uint32_t len) {
+        // len >= 2
+        if (len == 2u) {
+            push(1u, 1u);
+            return;
+        }
+        uint32_t k = len - 1u;
+        unsigned tz = 0u;
+        while ((static_cast<uint32_t>(1u) << (tz + 1u)) <= k)
+            ++tz;
+        uint32_t extra = k - (static_cast<uint32_t>(1u) << tz);
+        // tz zeros, 1-bit, then tz extra bits
+        push(0u, tz);
+        push(1u, 1u);
+        push(extra, tz);
+    }
+
+    void push_final_sync() {
+        push(0x7FFFu, 15u);
+    }
+};
+
+}  // namespace
 
 static void write_le32(uint8_t *p, uint32_t v) {
     p[0] = static_cast<uint8_t>(v & 0xFFu);
@@ -68,62 +140,50 @@ static void test_probe_errors() {
     uint8_t out[64];
     size_t out_len = 0;
 
-    // Null arguments
     CHECK(bmf_probe(nullptr, 16, &info) == BmfStatus::InvalidArgument);
     CHECK(bmf_probe(hdr, 16, nullptr) == BmfStatus::InvalidArgument);
     CHECK(bmf_decompress_into(hdr, 16, nullptr, 64, &out_len) == BmfStatus::InvalidArgument);
     CHECK(bmf_decompress_into(hdr, 16, out, 64, nullptr) == BmfStatus::InvalidArgument);
 
-    // Too short
     CHECK(bmf_probe(hdr, 0, &info) == BmfStatus::Truncated);
     CHECK(bmf_probe(hdr, 15, &info) == BmfStatus::Truncated);
 
-    // Bad magic
     write_le32(hdr + 0, 0x12345678u);
     CHECK(bmf_probe(hdr, 16, &info) == BmfStatus::BadMagic);
 
-    // Compressed: compressed_size < 4
     write_le32(hdr + 0, BMF_MAGIC);
     write_le32(hdr + 4, 1u);
     write_le32(hdr + 8, 3u);
     write_le32(hdr + 12, 32u);
     CHECK(bmf_probe(hdr, 20, &info) == BmfStatus::InvalidHeader);
 
-    // Compressed: compressed_size > in_len - 16 (regression from bmf_refactor)
     write_le32(hdr + 8, 64u);
     write_le32(hdr + 12, 64u);
     CHECK(bmf_probe(hdr, 16, &info) == BmfStatus::Truncated);
     CHECK(bmf_probe(hdr, 24, &info) == BmfStatus::Truncated);
 
-    // Compressed: uint32_t overflow attempt
     write_le32(hdr + 8, 0xFFFFFFF0u);
     write_le32(hdr + 12, 64u);
     CHECK(bmf_probe(hdr, 24, &info) == BmfStatus::Truncated);
 
-    // Compressed: decompressed_size == 0
     write_le32(hdr + 8, 4u);
     write_le32(hdr + 12, 0u);
     CHECK(bmf_probe(hdr, 20, &info) == BmfStatus::InvalidHeader);
 
-    // Compressed: decompressed_size > max
     write_le32(hdr + 8, 4u);
     write_le32(hdr + 12, BMF_DEFAULT_MAX_SIZE + 1u);
     CHECK(bmf_probe(hdr, 20, &info) == BmfStatus::SizeExceeded);
 
-    // Compressed: custom max limit
     write_le32(hdr + 8, 4u);
     write_le32(hdr + 12, 128u);
     CHECK(bmf_probe(hdr, 20, &info, 64u) == BmfStatus::SizeExceeded);
 
-    // Pre-decompressed: version (first_part_len) < 20
     write_le32(hdr + 4, 16u);
     CHECK(bmf_probe(hdr, 24, &info) == BmfStatus::InvalidHeader);
 
-    // Pre-decompressed: version > in_len
     write_le32(hdr + 4, 32u);
     CHECK(bmf_probe(hdr, 24, &info) == BmfStatus::Truncated);
 
-    // Pre-decompressed: valid passthrough
     write_le32(hdr + 4, 24u);
     CHECK(bmf_probe(hdr, 24, &info) == BmfStatus::Ok);
     CHECK(!info.compressed);
@@ -135,16 +195,13 @@ static void test_probe_errors() {
     CHECK(out_len == 24u);
     CHECK(memcmp(out, hdr, 24) == 0);
 
-    // Pre-decompressed: exceeds max_decompressed_size
     CHECK(bmf_probe(hdr, 24, &info, 20u) == BmfStatus::SizeExceeded);
 
-    // Compressed: out_cap too small
     write_le32(hdr + 4, 1u);
     write_le32(hdr + 8, 4u);
     write_le32(hdr + 12, 32u);
     CHECK(bmf_decompress_into(hdr, 20, out, 16, &out_len) == BmfStatus::SizeExceeded);
 
-    // Compressed: bad DS magic
     hdr[16] = 0xAA;
     hdr[17] = 0xBB;
     hdr[18] = 0xCC;
@@ -153,8 +210,6 @@ static void test_probe_errors() {
 }
 
 static void test_odd_length_ds_tail() {
-    // Exact-sized odd-length (5 bytes) compressed payload with DS header + 1 trailing byte.
-    // Under the old __u16* ((lin+1)>>1) reader, ASan flags a 1-byte heap-buffer-overflow.
     const size_t total = BMF_HEADER_SIZE + 5;
     uint8_t *buf = static_cast<uint8_t *>(malloc(total));
     CHECK(buf != nullptr);
@@ -164,7 +219,6 @@ static void test_odd_length_ds_tail() {
     write_le32(buf + 4, 1u);
     write_le32(buf + 8, 5u);
     write_le32(buf + 12, 4u);
-    // DS magic (0x5344 LE), version 0x0001, then one trailing byte (0x01)
     buf[16] = 0x44;
     buf[17] = 0x53;
     buf[18] = 0x01;
@@ -173,59 +227,125 @@ static void test_odd_length_ds_tail() {
 
     uint8_t out[16];
     size_t out_len = 0;
-    BmfStatus st = bmf_decompress_into(buf, total, out, sizeof(out), &out_len);
-    CHECK(st == BmfStatus::DecompressFailed);
+    CHECK(bmf_decompress_into(buf, total, out, sizeof(out), &out_len) == BmfStatus::DecompressFailed);
     free(buf);
 
-    // Direct ds_dec boundary checks
-    CHECK(ds_dec(nullptr, 8, out, 8, 0) < 0);
-    CHECK(ds_dec(out, 8, nullptr, 8, 0) < 0);
-    CHECK(ds_dec(out, 3, out, 8, 0) < 0);
-    CHECK(ds_dec(out, 8, out, 0, 0) < 0);
+    // Direct bmf_ds01_decompress argument checks
+    CHECK(bmf_ds01_decompress(nullptr, 8, out, 8) == BmfStatus::InvalidArgument);
+    CHECK(bmf_ds01_decompress(out, 8, nullptr, 8) == BmfStatus::InvalidArgument);
+    CHECK(bmf_ds01_decompress(out, 8, out, 0) == BmfStatus::InvalidArgument);
+    CHECK(bmf_ds01_decompress(out, 3, out, 8) == BmfStatus::DecompressFailed);
 }
 
-static void test_valid_synthetic_ds_odd_and_even() {
-    // Build a minimal valid DS-01 stream emitting 1 literal byte (0x41 'A')
-    // followed by the final sync token 0x113f.
-    // Bit layout (LSB-first):
-    //   16 bits: 0x5344 ("DS" magic)
-    //   16 bits: 0x0100 (version 1 after byte swap)
-    //    9 bits: literal 'A' (0x41): tag=2 (0b10), val=(0x41 << 2) | 2 = 0x106
-    //   15 bits: sync 0x113f: 3-bit 7 (0b111), 12-bit (0x113f - 320 = 0x0FFF)
-    // Total payload bits: 32 + 9 + 15 = 56 bits = 7 bytes (ODD length!)
-    uint8_t payload[7] = {};
-    uint64_t bits = 0;
-    int nbits = 0;
-    auto push = [&](uint32_t val, int count) {
-        bits |= (static_cast<uint64_t>(val) << nbits);
-        nbits += count;
-    };
-    push(0x5344u, 16);
-    push(0x0100u, 16);
-    push((static_cast<uint32_t>('A') << 2) | 2u, 9);
-    push(7u, 3);
-    push(0x113fu - 320u, 12);
-    CHECK(nbits == 56);
-    for (int i = 0; i < 7; ++i)
-        payload[i] = static_cast<uint8_t>((bits >> (i * 8)) & 0xFFu);
+static void test_ds01_streams() {
+    // 1. Valid 7-byte (odd) stream: literal 'A' + final sync
+    {
+        BitWriter bw;
+        bw.push_header();
+        bw.push_lit('A');
+        bw.push_final_sync();
+        bw.flush();
+        CHECK(bw.bytes.size() == 7u);
 
-    const size_t total = BMF_HEADER_SIZE + sizeof(payload);
-    uint8_t *buf = static_cast<uint8_t *>(malloc(total));
-    CHECK(buf != nullptr);
-    if (!buf) return;
-    write_le32(buf + 0, BMF_MAGIC);
-    write_le32(buf + 4, 1u);
-    write_le32(buf + 8, static_cast<uint32_t>(sizeof(payload)));
-    write_le32(buf + 12, 1u);
-    memcpy(buf + BMF_HEADER_SIZE, payload, sizeof(payload));
+        uint8_t out[4] = {};
+        CHECK(bmf_ds01_decompress(bw.bytes.data(), bw.bytes.size(), out, 1u) == BmfStatus::Ok);
+        CHECK(out[0] == 'A');
+    }
 
-    uint8_t out[4];
-    size_t out_len = 0;
-    BmfStatus st = bmf_decompress_into(buf, total, out, sizeof(out), &out_len);
-    CHECK(st == BmfStatus::Ok);
-    CHECK(out_len == 1u);
-    CHECK(out[0] == 'A');
-    free(buf);
+    // 2. Overlapping RLE back-reference (offset=1, len=511) + 0x113F sync at 512 + literal 0xFF
+    {
+        BitWriter bw;
+        bw.push_header();
+        bw.push_lit('X');
+        bw.push_offset(1u);
+        bw.push_len(511u);  // tz=8, extra=254 -> 256+254+1 = 511
+        bw.push_offset(0x113Fu);  // valid at out_pos == 512
+        bw.push_lit(0xFFu);
+        bw.push_final_sync();
+        bw.flush();
+
+        uint8_t out[513] = {};
+        CHECK(bmf_ds01_decompress(bw.bytes.data(), bw.bytes.size(), out, sizeof(out)) == BmfStatus::Ok);
+        for (size_t i = 0; i < 512u; ++i)
+            CHECK(out[i] == 'X');
+        CHECK(out[512] == 0xFFu);
+    }
+
+    // 3. 0x113F sync is valid as final sync (out_len == 1), invalid mid-stream (out_len == 2)
+    {
+        BitWriter bw;
+        bw.push_header();
+        bw.push_lit('X');
+        bw.push_offset(0x113Fu);
+        bw.push_final_sync();
+        bw.flush();
+        uint8_t out[8] = {};
+        CHECK(bmf_ds01_decompress(bw.bytes.data(), bw.bytes.size(), out, 1u) == BmfStatus::Ok);
+        CHECK(bmf_ds01_decompress(bw.bytes.data(), bw.bytes.size(), out, 2u) == BmfStatus::DecompressFailed);
+    }
+
+    // 4. offset == 0 rejected
+    {
+        BitWriter bw;
+        bw.push_header();
+        bw.push_lit('A');
+        bw.push_offset(0u);
+        bw.push_len(2u);
+        bw.push_final_sync();
+        bw.flush();
+        uint8_t out[8] = {};
+        CHECK(bmf_ds01_decompress(bw.bytes.data(), bw.bytes.size(), out, 3u) == BmfStatus::DecompressFailed);
+    }
+
+    // 5. offset > out_pos rejected
+    {
+        BitWriter bw;
+        bw.push_header();
+        bw.push_lit('A');
+        bw.push_offset(2u);
+        bw.push_len(2u);
+        bw.push_final_sync();
+        bw.flush();
+        uint8_t out[8] = {};
+        CHECK(bmf_ds01_decompress(bw.bytes.data(), bw.bytes.size(), out, 3u) == BmfStatus::DecompressFailed);
+    }
+
+    // 6. match_len overflow past out_len rejected
+    {
+        BitWriter bw;
+        bw.push_header();
+        bw.push_lit('A');
+        bw.push_offset(1u);
+        bw.push_len(5u);
+        bw.push_final_sync();
+        bw.flush();
+        uint8_t out[8] = {};
+        CHECK(bmf_ds01_decompress(bw.bytes.data(), bw.bytes.size(), out, 4u) == BmfStatus::DecompressFailed);
+    }
+
+    // 7. 9 consecutive zero bits in match length rejected
+    {
+        BitWriter bw;
+        bw.push_header();
+        bw.push_lit('A');
+        bw.push_offset(1u);
+        bw.push(0u, 9u);
+        bw.push_final_sync();
+        bw.flush();
+        uint8_t out[16] = {};
+        CHECK(bmf_ds01_decompress(bw.bytes.data(), bw.bytes.size(), out, 8u) == BmfStatus::DecompressFailed);
+    }
+
+    // 8. Missing/wrong final sync rejected
+    {
+        BitWriter bw;
+        bw.push_header();
+        bw.push_lit('A');
+        bw.push(0x1234u, 15u);
+        bw.flush();
+        uint8_t out[4] = {};
+        CHECK(bmf_ds01_decompress(bw.bytes.data(), bw.bytes.size(), out, 1u) == BmfStatus::DecompressFailed);
+    }
 }
 
 static int verify_pair(const char *bmf_path, const char *bin_path) {
@@ -260,7 +380,6 @@ static int verify_pair(const char *bmf_path, const char *bin_path) {
         return 1;
     }
 
-    // Also verify pre-decompressed passthrough on the .bin output itself.
     BmfHeaderInfo raw_info {};
     st = bmf_probe(expected, bin_len, &raw_info);
     if (st != BmfStatus::Ok || raw_info.compressed || raw_info.decompressed_size != bin_len) {
@@ -301,7 +420,7 @@ int main(int argc, char *argv[]) {
 
     test_probe_errors();
     test_odd_length_ds_tail();
-    test_valid_synthetic_ds_odd_and_even();
+    test_ds01_streams();
 
     if (g_failures != 0) {
         fprintf(stderr, "FAILED: %d check(s)\n", g_failures);

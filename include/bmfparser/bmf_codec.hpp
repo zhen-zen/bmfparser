@@ -4,15 +4,13 @@
 //  bmfparser
 //
 //  Layer 1: Allocation-free, freestanding C++14 BMF header validation and
-//  decompression wrappers around ds_dec (bmfdec.c).
+//  DS-01 decompression. Zero STL, exception, RTTI, or OS dependencies.
 
 #ifndef BMFPARSER_BMF_CODEC_HPP
 #define BMFPARSER_BMF_CODEC_HPP
 
 #include <stddef.h>
 #include <stdint.h>
-
-extern "C" int ds_dec(const void *pin, int lin, void *pout, int lout, int flg);
 
 static constexpr uint32_t BMF_MAGIC = 0x424D4F46u;            // "FOMB" LE
 static constexpr uint32_t BMF_HEADER_SIZE = 16u;
@@ -40,6 +38,11 @@ struct BmfHeaderInfo {
     uint32_t payload_size;       // compressed payload bytes (or full input if uncompressed)
     uint32_t decompressed_size;  // exact output buffer size required
 };
+
+// Decompress a raw DS-01 compressed payload (without the 16-byte FOMB header)
+// into a caller-owned output buffer of exact expected length out_len.
+BmfStatus bmf_ds01_decompress(const uint8_t *in, size_t in_len,
+                              uint8_t *out, size_t out_len);
 
 // Validate a BMF container header (either DS-01 compressed or pre-decompressed).
 // Does not allocate or mutate memory.

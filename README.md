@@ -4,9 +4,9 @@ Standalone, freestanding C++14 parser and decompressor for Windows WMI Binary MO
 
 ## Architecture
 
-- **Layer 1 — Codec** (`src/bmfdec.c`, `include/bmfparser/bmf_codec.hpp`, `src/bmf_codec.cpp`)
-  - Allocation-free, freestanding C11/C++14 (`-fno-exceptions -fno-rtti`).
-  - Byte-wise little-endian DS-01 decompressor (odd-length tail safe, zero unaligned loads).
+- **Layer 1 — Codec** (`include/bmfparser/bmf_codec.hpp`, `src/bmf_codec.cpp`)
+  - Allocation-free, freestanding C++14 (`-fno-exceptions -fno-rtti`).
+  - Clean 64-bit LSB-first DS-01 LZ77 decompressor (`bmf_ds01_decompress()`) with byte-wise bounds checks and zero macros/C-linkage/`#ifdef KERNEL`.
   - `bmf_probe()` + `bmf_decompress_into()` with strict header/payload bounds validation.
 - **Layer 2 — Core parser** (`include/bmfparser/bmf_core.hpp`, `src/bmf_core.cpp`)
   - Freestanding C++14 producing a lossless, arena-backed `BmfDocument` AST via a caller-supplied `BmfAllocator`.
@@ -41,12 +41,11 @@ Exit code is `0` on success and `1` on any read, decompression, or parse error.
 
 ## Kernel Integration Notes
 
-Embed only these 5 freestanding files into a kext target (compiled with `-std=c++14 -fno-exceptions -fno-rtti`):
-- `src/bmfdec.c`
-- `src/bmf_codec.cpp`
-- `src/bmf_core.cpp`
+Embed only these **4 freestanding C++14 files** into a kext target (`-std=c++14 -fno-exceptions -fno-rtti`):
 - `include/bmfparser/bmf_codec.hpp`
+- `src/bmf_codec.cpp`
 - `include/bmfparser/bmf_core.hpp`
+- `src/bmf_core.cpp`
 
 Provide a `BmfAllocator` backed by `IOMalloc`/`IOFree`, decompress with `bmf_probe()` + `bmf_decompress_into()`, parse with `bmf_parse()`, convert `BmfDocument` to `OSDictionary`/`OSArray` in a thin kext adapter, and release all AST memory in one call to `bmf_arena_destroy()`.
 
@@ -56,5 +55,5 @@ GPL-2.0-only. See [LICENSE](LICENSE).
 
 ## Credits
 
-- [pali/bmfdec](https://github.com/pali/bmfdec) (`c7b72f6ece126a8f686d66402009a14cb032a769`): DS-01 decompressor and reference BMF format implementation (`bmf2mof`).
-- DMSDOS `dblspace_dec.c` contributors (Frank Gockel, Pavel Pisa, et al.).
+- [pali/bmfdec](https://github.com/pali/bmfdec) (`c7b72f6ece126a8f686d66402009a14cb032a769`): DS-01 format reference and reference BMF parser/`bmf2mof` implementation.
+- DMSDOS `dblspace_dec.c` contributors (Frank Gockel, Pavel Pisa, et al.): original DS-01 format specification/decompressor.

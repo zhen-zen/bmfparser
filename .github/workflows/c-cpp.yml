@@ -19,3 +19,36 @@ jobs:
         run: make clean all
       - name: Test (ASan + UBSan)
         run: make test
+
+  windows-msvc:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build and Test (MSVC x64)
+        shell: cmd
+        run: |
+          if not exist build mkdir build
+          cl /nologo /std:c++14 /O2 /W4 /WX /GR- /EHs-c- /D_HAS_EXCEPTIONS=0 /Iinclude /c src\bmf_codec.cpp src\bmf_core.cpp /Fobuild\
+          if errorlevel 1 exit /b 1
+          lib /nologo /OUT:build\bmfcore.lib build\bmf_codec.obj build\bmf_core.obj
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++14 /O2 /W4 /WX /EHsc /D_CRT_SECURE_NO_WARNINGS /Iinclude /c src\bmf_emit_ast.cpp src\bmf_emit_mof.cpp src\bmf_emit_json.cpp src\cli_main.cpp /Fobuild\
+          if errorlevel 1 exit /b 1
+          link /nologo /OUT:build\bmfparser.exe build\cli_main.obj build\bmf_emit_ast.obj build\bmf_emit_mof.obj build\bmf_emit_json.obj build\bmfcore.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++14 /O2 /W4 /WX /wd4127 /EHsc /D_CRT_SECURE_NO_WARNINGS /Iinclude /Febuild\test_codec.exe /Fobuild\ tests\test_codec.cpp build\bmf_codec.obj
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++14 /O2 /W4 /WX /wd4127 /EHsc /D_CRT_SECURE_NO_WARNINGS /Iinclude /Febuild\test_core.exe /Fobuild\ tests\test_core.cpp build\bmf_emit_ast.obj build\bmf_emit_mof.obj build\bmfcore.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++14 /O2 /W4 /WX /wd4127 /EHsc /D_CRT_SECURE_NO_WARNINGS /Iinclude /Febuild\test_emit.exe /Fobuild\ tests\test_emit.cpp build\bmf_emit_ast.obj build\bmf_emit_mof.obj build\bmf_emit_json.obj build\bmfcore.lib
+          if errorlevel 1 exit /b 1
+          build\test_codec.exe
+          if errorlevel 1 exit /b 1
+          build\test_core.exe
+          if errorlevel 1 exit /b 1
+          build\test_emit.exe
+          if errorlevel 1 exit /b 1

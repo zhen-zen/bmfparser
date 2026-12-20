@@ -16,6 +16,11 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 namespace {
 
 enum class OutputMode {
@@ -44,6 +49,9 @@ static bool read_all(const char *path, std::vector<uint8_t> *out) {
     FILE *f = nullptr;
     const bool is_stdin = (strcmp(path, "-") == 0);
     if (is_stdin) {
+#ifdef _WIN32
+        _setmode(_fileno(stdin), _O_BINARY);
+#endif
         f = stdin;
     } else {
         f = fopen(path, "rb");
@@ -78,6 +86,9 @@ static bool read_all(const char *path, std::vector<uint8_t> *out) {
 }  // namespace
 
 int main(int argc, char *argv[]) {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     OutputMode mode = OutputMode::Json;
     const char *path = nullptr;
 

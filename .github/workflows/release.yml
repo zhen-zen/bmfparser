@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests (ASan + UBSan)
+        run: make clean test
+      - name: Build universal binary (arm64 + x86_64)
+        run: |
+          mkdir -p build/release-pkg
+          SDK="$(xcrun -sdk macosx --show-sdk-path)"
+          clang++ -std=c++14 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -O2 -arch arm64 -arch x86_64 -isysroot "$SDK" -Iinclude -c src/bmf_codec.cpp -o build/bmf_codec_univ.o
+          clang++ -std=c++14 -fno-exceptions -fno-rtti -Wall -Wextra -Werror -O2 -arch arm64 -arch x86_64 -isysroot "$SDK" -Iinclude -c src/bmf_core.cpp -o build/bmf_core_univ.o
+          clang++ -std=c++14 -Wall -Wextra -Werror -O2 -arch arm64 -arch x86_64 -isysroot "$SDK" -Iinclude -c src/bmf_emit_ast.cpp -o build/bmf_emit_ast_univ.o
+          clang++ -std=c++14 -Wall -Wextra -Werror -O2 -arch arm64 -arch x86_64 -isysroot "$SDK" -Iinclude -c src/bmf_emit_mof.cpp -o build/bmf_emit_mof_univ.o
+          clang++ -std=c++14 -Wall -Wextra -Werror -O2 -arch arm64 -arch x86_64 -isysroot "$SDK" -Iinclude -c src/bmf_emit_json.cpp -o build/bmf_emit_json_univ.o
+          clang++ -std=c++14 -Wall -Wextra -Werror -O2 -arch arm64 -arch x86_64 -isysroot "$SDK" -Iinclude -c src/cli_main.cpp -o build/cli_main_univ.o
+          clang++ -arch arm64 -arch x86_64 -isysroot "$SDK" \
+            build/cli_main_univ.o build/bmf_emit_ast_univ.o build/bmf_emit_mof_univ.o build/bmf_emit_json_univ.o \
+            build/bmf_codec_univ.o build/bmf_core_univ.o -o build/release-pkg/bmfparser
+          file build/release-pkg/bmfparser
+          file build/release-pkg/bmfparser | grep -q 'arm64'
+          file build/release-pkg/bmfparser | grep -q 'x86_64'
+          cp LICENSE README.md build/release-pkg/
+          tar -czf bmfparser-macos-universal.tar.gz -C build/release-pkg bmfparser LICENSE README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bmfparser-macos-universal
+          path: bmfparser-macos-universal.tar.gz
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: |
+          make clean all test
+          mkdir -p build/release-pkg
+          cp build/bmfparser LICENSE README.md build/release-pkg/
+          strip build/release-pkg/bmfparser
+          tar -czf bmfparser-linux-x86_64.tar.gz -C build/release-pkg bmfparser LICENSE README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bmfparser-linux-x86_64
+          path: bmfparser-linux-x86_64.tar.gz
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build and test (MSVC x64)
+        shell: cmd
+        run: |
+          if not exist build mkdir build
+          cl /nologo /std:c++14 /O2 /W4 /WX /GR- /EHs-c- /D_HAS_EXCEPTIONS=0 /Iinclude /c src\bmf_codec.cpp src\bmf_core.cpp /Fobuild\
+          if errorlevel 1 exit /b 1
+          lib /nologo /OUT:build\bmfcore.lib build\bmf_codec.obj build\bmf_core.obj
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++14 /O2 /W4 /WX /EHsc /D_CRT_SECURE_NO_WARNINGS /Iinclude /c src\bmf_emit_ast.cpp src\bmf_emit_mof.cpp src\bmf_emit_json.cpp src\cli_main.cpp /Fobuild\
+          if errorlevel 1 exit /b 1
+          link /nologo /OUT:build\bmfparser.exe build\cli_main.obj build\bmf_emit_ast.obj build\bmf_emit_mof.obj build\bmf_emit_json.obj build\bmfcore.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++14 /O2 /W4 /WX /wd4127 /EHsc /D_CRT_SECURE_NO_WARNINGS /Iinclude /Febuild\test_codec.exe /Fobuild\ tests\test_codec.cpp build\bmf_codec.obj
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++14 /O2 /W4 /WX /wd4127 /EHsc /D_CRT_SECURE_NO_WARNINGS /Iinclude /Febuild\test_core.exe /Fobuild\ tests\test_core.cpp build\bmf_emit_ast.obj build\bmf_emit_mof.obj build\bmfcore.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++14 /O2 /W4 /WX /wd4127 /EHsc /D_CRT_SECURE_NO_WARNINGS /Iinclude /Febuild\test_emit.exe /Fobuild\ tests\test_emit.cpp build\bmf_emit_ast.obj build\bmf_emit_mof.obj build\bmf_emit_json.obj build\bmfcore.lib
+          if errorlevel 1 exit /b 1
+          build\test_codec.exe
+          if errorlevel 1 exit /b 1
+          build\test_core.exe
+          if errorlevel 1 exit /b 1
+          build\test_emit.exe
+          if errorlevel 1 exit /b 1
+      - name: Package zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build/release-pkg | Out-Null
+          Copy-Item build/bmfparser.exe, LICENSE, README.md build/release-pkg/
+          Compress-Archive -Path build/release-pkg/* -DestinationPath bmfparser-windows-x86_64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bmfparser-windows-x86_64
+          path: bmfparser-windows-x86_64.zip
+
+  release:
+    needs: [ build-macos, build-linux, build-windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256 checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*
